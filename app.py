@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title='Gestor v33.9 · Casa 60k', page_icon='🏠', layout='wide', initial_sidebar_state='collapsed')
+st.set_page_config(page_title='Gestor v33.10 · Casa 60k', page_icon='🏠', layout='wide', initial_sidebar_state='collapsed')
 
 # -----------------------------------------------------------------------------
 # Autenticação multiutilizador
@@ -73,7 +73,7 @@ except Exception:
 
 if _USERS and not st.session_state.get('_app_authenticated',False):
     st.title('🔒 Carteira Inteligente')
-    st.caption('Gestor v33.9 · Finanças e INVEST')
+    st.caption('Gestor v33.10 · Finanças e INVEST')
     st.caption('Entra com o teu utilizador. Cada conta tem carteira, histórico e dados próprios.')
     _login_user=st.text_input('Utilizador').strip().lower()
     _login_pw=st.text_input('Palavra-passe',type='password')
@@ -92,7 +92,7 @@ if _USERS and not st.session_state.get('_app_authenticated',False):
 elif (not _USERS) and _APP_PASSWORD and not st.session_state.get('_app_authenticated',False):
     # Compatibilidade com a configuração antiga de uma única palavra-passe.
     st.title('🔒 Carteira Inteligente')
-    st.caption('Gestor v33.9 · Finanças e INVEST')
+    st.caption('Gestor v33.10 · Finanças e INVEST')
     _pw=st.text_input('Palavra-passe da aplicação',type='password')
     if st.button('Entrar',type='primary',use_container_width=True):
         if hmac.compare_digest(str(_pw),_APP_PASSWORD):
@@ -5779,30 +5779,45 @@ elif PAGE == 'Carteira':
 
     with st.expander('Importar / exportar'):
         from position_import_v1 import confirmation_digest, plan_import, read_positions_csv
-        st.caption('CSV de posições com Ticker XTB, Quantidade e Preço médio. Para Excel de movimentos da XTB, usa Dividendos.')
+        from xtb_positions_v1 import read_xtb_positions
+        st.caption('Importa as posições do Excel XTB sem o converter. Para movimentos e dividendos, usa Dividendos.')
         old_positions=_json_safe(st.session_state.portfolio_input)
         pexport=pd.DataFrame(old_positions)
         if not pexport.empty:
             st.download_button('Descarregar carteira CSV',pexport.to_csv(index=False).encode('utf-8'),
                                'minha_carteira.csv','text/csv',use_container_width=True)
-        mode = st.radio('Operação com o CSV',['add','replace'],horizontal=True,key='positions_csv_mode',
+        source = st.radio('Formato', ['Excel XTB','CSV do Gestor'], horizontal=True, key='positions_csv_format')
+        xlsx = source == 'Excel XTB'
+        mode = 'add' if xlsx else st.radio('Operação com o CSV',['add','replace'],horizontal=True,key='positions_csv_mode',
                         format_func=lambda x: 'Acrescentar posições novas' if x=='add' else 'Substituir toda a carteira')
         if mode=='add':
             st.caption('Se um título já existir, a quantidade, o preço médio e os restantes dados guardados ficam como estão. Usa Adicionar posição para reforços manuais.')
         else:
             st.warning('O CSV substituirá toda a lista de posições. Descarrega primeiro uma cópia da carteira atual.')
-        up=st.file_uploader('Carregar carteira CSV',type=['csv'],key='positions_csv_upload')
+        up=st.file_uploader('Carregar Excel XTB' if xlsx else 'Carregar carteira CSV',
+                            type=['xlsx'] if xlsx else ['csv'],key='positions_csv_upload_'+source)
+        confirmed = not xlsx or (up is not None and st.checkbox(
+            'Confirmo que a conta deste extrato XTB está em EUR', key='positions_csv_eur_'+up.file_id))
         source_id = up.file_id if up is not None else None
-        if st.button('Pré-visualizar posições do CSV',key='positions_csv_prepare',disabled=not up):
+        if st.button('Pré-visualizar posições',key='positions_csv_prepare',disabled=not up or not confirmed):
             st.session_state.pop('positions_csv_preview',None)
             try:
-                parsed,ignored=read_positions_csv(up.getvalue(),instrument_identity)
+                meta=None
+                if xlsx:
+                    parsed,meta=read_xtb_positions(up.getvalue(),instrument_identity,confirmed)
+                    ignored=()
+                else:
+                    parsed,ignored=read_positions_csv(up.getvalue(),instrument_identity)
             except ValueError as exc:
                 st.error(str(exc))
             else:
-                st.session_state['positions_csv_preview']=(source_id,parsed,ignored)
+                st.session_state['positions_csv_preview']=(source_id,parsed,ignored,source,meta)
         draft=st.session_state.get('positions_csv_preview')
-        if draft and source_id and draft[0]==source_id:
+        if draft and source_id and draft[0]==source_id and len(draft)==5 and draft[3]==source and confirmed:
+            if draft[4]:
+                meta=draft[4]
+                st.metric('Valor das posições no extrato XTB',_v31_money(meta['value_eur']))
+                st.caption('Extrato gerado em '+meta['generated']+' (hora indicada no ficheiro). Não é saldo disponível nem uma cotação em tempo real.')
             planned,new,skipped=plan_import(old_positions,draft[1],mode,instrument_identity)
             diff=planned!=old_positions
             if draft[2]:
@@ -5814,7 +5829,14 @@ elif PAGE == 'Carteira':
                 st.write(f'{additions} · {unchanged}.')
             else:
                 st.write(f'Posições atuais: {nold} · posições do CSV que ficarão guardadas: {nnew}.')
-            if new:
+            if draft[4]:
+                marks={r['Ticker XTB'] for r in new}
+                table=pd.DataFrame([{'Ticker XTB':r['Ticker XTB'],'Quantidade':r['Quantidade'],
+                                     'Preço médio':r['Preço médio'],'Tipo instrumento':r['Tipo instrumento'],
+                                     'Valor no extrato (EUR)':draft[4]['reported_positions_eur'][r['Ticker XTB']],
+                                     'Ação':'Acrescentar' if r['Ticker XTB'] in marks else 'Manter guardada'} for r in draft[1]])
+                st.dataframe(table,hide_index=True)
+            elif new:
                 table=pd.DataFrame([{**r,'Ação':'Acrescentar' if mode=='add' else 'Substituir lista'} for r in new])
                 st.dataframe(table[['Ticker XTB','Quantidade','Preço médio','Tipo instrumento','Ação']],hide_index=True)
             if skipped:
@@ -5823,7 +5845,7 @@ elif PAGE == 'Carteira':
                 st.caption('Não serão importados saldos, avaliações ou câmbios. As avaliações guardadas não são apagadas; posições novas podem ficar por avaliar.')
             if not _position_import_ready():
                 st.info('A pré-visualização está disponível. Para guardar, entra com a tua conta individual e confirma que o armazenamento está ligado.')
-            lock=source_id+'_'+mode+'_'+confirmation_digest(old_positions)
+            lock=source+'_'+source_id+'_'+mode+'_'+confirmation_digest(old_positions)
             label = 'Conferi as posições novas e quero acrescentá-las' if mode=='add' else 'Conferi e quero substituir toda a carteira'
             ok = st.checkbox(label,key='positions_csv_review_'+lock,disabled=not diff)
             if st.button('Confirmar e guardar posições' if mode=='add' else 'Confirmar e substituir toda a carteira',
